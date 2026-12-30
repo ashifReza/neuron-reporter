@@ -214,54 +214,85 @@ function historyFile(dir, name) {
   return path.join(dir, `${safe}.json`);
 }
 
-function load(file) {
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// What Windows answers, for a moment, about a file another process has open or
+// a folder that is still being deleted.
+const isBusy = (error) => ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+
+/** The recorded runs. Throws when the file exists but cannot be read, so it is not mistaken for empty. */
+function read(file) {
+  let text;
+  for (let i = 0; ; i++) {
+    try {
+      text = fs.readFileSync(file, 'utf8');
+      break;
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      if (i >= 20 || !isBusy(error)) throw error;
+      sleepSync(25);
+    }
+  }
   try {
-    const runs = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const runs = JSON.parse(text);
     return Array.isArray(runs) ? runs : [];
   } catch (error) {
     return [];
   }
 }
 
-const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function load(file) {
+  try {
+    return read(file);
+  } catch (error) {
+    return [];
+  }
+}
 
 /**
  * Run fn while holding <file>.lock (a folder: mkdir is atomic on every OS).
  * A lock older than staleMs is assumed abandoned by a crashed writer and
- * taken over; after timeoutMs we warn and go ahead without it.
+ * taken over. After timeoutMs, or busyMs when the folder cannot be created at
+ * all (no permission), we warn and go ahead without it.
  */
-function withLock(file, fn, { timeoutMs = 15000, staleMs = 30000 } = {}) {
+function withLock(file, fn, { timeoutMs = 15000, staleMs = 30000, busyMs = 3000 } = {}) {
   const lock = `${file}.lock`;
+  const removeLock = () => fs.rmSync(lock, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const deadline = Date.now() + timeoutMs;
+  let busySince = null;
   let held = false;
   for (;;) {
+    let problem;
     try {
       fs.mkdirSync(lock);
       held = true;
       break;
     } catch (error) {
-      if (error.code !== 'EEXIST') break;
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
-          fs.rmSync(lock, { recursive: true, force: true });
-          continue;
-        }
-      } catch (e) {
-        continue; // the holder just released it
+      if (error.code === 'EEXIST') {
+        busySince = null;
+        try {
+          if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) removeLock();
+        } catch (e) { /* the holder just released it */ }
+        if (Date.now() > deadline) problem = `is locked by another writer (${lock})`;
+      } else {
+        // On Windows a lock being released can look like a permission error for
+        // a moment, so wait before believing it.
+        busySince = busySince || Date.now();
+        if (!isBusy(error) || Date.now() - busySince > busyMs || Date.now() > deadline) problem = `could not be locked (${error.message})`;
       }
-      if (Date.now() > deadline) {
-        console.warn(`neuron-reporter: history is locked by another writer (${lock}); writing without the lock`);
-        break;
-      }
-      sleepSync(20 + Math.floor(Math.random() * 30));
     }
+    if (problem) {
+      console.warn(`neuron-reporter: history ${problem}; writing without the lock`);
+      break;
+    }
+    sleepSync(20 + Math.floor(Math.random() * 30));
   }
   try {
     return fn();
   } finally {
     if (held) {
-      try { fs.rmSync(lock, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+      try { removeLock(); } catch (e) { /* ignore */ }
     }
   }
 }
@@ -276,7 +307,7 @@ function writeAtomic(file, content) {
       return;
     } catch (error) {
       // Windows refuses to replace a file another process has open; retry briefly.
-      if (i < 20 && (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'EBUSY')) {
+      if (i < 20 && isBusy(error)) {
         sleepSync(25);
         continue;
       }
@@ -319,7 +350,7 @@ function record(file, { startTime, duration, tree, labels = {}, classify = defau
   let kept = [run];
   try {
     kept = withLock(file, () => {
-      const runs = load(file).filter((r) => r.startedAt !== run.startedAt);
+      const runs = read(file).filter((r) => r.startedAt !== run.startedAt);
       runs.push(run);
       runs.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0));
       const out = runs.slice(-maxRuns);

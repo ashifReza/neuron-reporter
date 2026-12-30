@@ -129,14 +129,14 @@ test('parallel writers never lose each other\'s runs', async () => {
   const script = (i) => `
     const h = require('${historyModule}');
     const tree = [{ description: 'case ${i}', status: 'COMPLETED', duration: 1, isGroup: false, children: [] }];
-    for (let j = 0; j < 5; j++) h.record(${JSON.stringify(file)}, { startTime: ${i * 100} + j, duration: 1, tree, redact: false });
+    for (let j = 0; j < 15; j++) h.record(${JSON.stringify(file)}, { startTime: ${i * 100} + j, duration: 1, tree, maxRuns: 500, redact: false });
   `;
   await Promise.all(Array.from({ length: N }, (_, i) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', script(i)], { stdio: 'inherit' });
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`writer ${i} exited ${code}`))));
   })));
   const runs = history.load(file);
-  assert.equal(runs.length, N * 5);
+  assert.equal(runs.length, N * 15);
   const starts = runs.map((r) => r.startedAt);
   assert.deepEqual(starts, [...starts].sort(), 'runs are ordered by start time');
   assert.equal(fs.existsSync(`${file}.lock`), false, 'the lock is released');
@@ -152,6 +152,68 @@ test('a stale lock left by a crashed writer is taken over', () => {
   const runs = history.record(file, { startTime: 1, duration: 1, tree: [] });
   assert.equal(runs.length, 1);
   assert.equal(history.load(file).length, 1);
+});
+
+/** Make an fs function throw `code` for as long as `failing(path)` says so. */
+function withFsError(name, code, failing, fn) {
+  const original = fs[name];
+  fs[name] = (target, ...rest) => {
+    if (failing(String(target))) throw Object.assign(new Error(`${code}: simulated, ${name} '${target}'`), { code });
+    return original(target, ...rest);
+  };
+  try {
+    return fn();
+  } finally {
+    fs[name] = original;
+  }
+}
+
+/** Run fn and return what it printed with console.warn. */
+function warnings(fn) {
+  const original = console.warn;
+  const out = [];
+  console.warn = (m) => out.push(String(m));
+  try {
+    fn();
+  } finally {
+    console.warn = original;
+  }
+  return out;
+}
+
+test('a lock folder Windows is still deleting (EPERM) is waited for, not ignored', () => {
+  const file = path.join(tmp(), 'h.json');
+  let refusals = 3;
+  let lockedInside;
+  const warned = warnings(() => withFsError('mkdirSync', 'EPERM', (p) => p.endsWith('.lock') && refusals-- > 0, () => {
+    history.withLock(file, () => { lockedInside = fs.existsSync(`${file}.lock`); });
+  }));
+  assert.equal(lockedInside, true, 'the write must happen under the lock');
+  assert.deepEqual(warned, []);
+  assert.equal(fs.existsSync(`${file}.lock`), false);
+});
+
+test('a lock that can never be made is reported, and the run is still recorded', () => {
+  const file = path.join(tmp(), 'h.json');
+  const start = Date.now();
+  const warned = warnings(() => withFsError('mkdirSync', 'EACCES', (p) => p.endsWith('.lock'), () => {
+    history.record(file, { startTime: 1, duration: 1, tree: [] });
+  }));
+  assert.equal(history.load(file).length, 1);
+  assert.match(warned.join(), /EACCES.*without the lock/);
+  assert.ok(Date.now() - start < 8000, 'gives up well before the normal lock timeout');
+});
+
+test('a history file that is briefly unreadable is retried, and never overwritten', () => {
+  const file = path.join(tmp(), 'h.json');
+  const add = (startTime) => history.record(file, { startTime, duration: 1, tree: [] });
+  add(1);
+  let refusals = 2;
+  withFsError('readFileSync', 'EBUSY', (p) => p === file && refusals-- > 0, () => add(2));
+  assert.equal(history.load(file).length, 2);
+  const warned = warnings(() => withFsError('readFileSync', 'EBUSY', (p) => p === file, () => add(3)));
+  assert.match(warned.join(), /could not write history/);
+  assert.equal(history.load(file).length, 2, 'the recorded runs are still there');
 });
 
 // ---------- merging shards ----------

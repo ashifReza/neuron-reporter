@@ -22,6 +22,7 @@
 - **Screenshots:** `attachScreenshot()` works without a caption, and `Uint8Array` screenshots are accepted.
 - **Attachments:** SVG files are shown as images, and linked files keep working when one run is written to several folders.
 - **History:** names in non-Latin scripts get a file each. Names with accented letters also get a new file name, so their trends start again unless you rename the old file.
+- **History on Windows:** parallel writers no longer lose a run now and then, and a history file that is briefly unreadable is retried instead of started again.
 - **JUnit:** durations such as `1,234.5` are read correctly.
 - **Playwright reporter:** every error of a test is shown, along with its file and line.
 - **JSON input:** nodes may leave out `duration`, `isGroup` and `children`, as the schema says.
