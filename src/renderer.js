@@ -54,6 +54,9 @@ function countLeaves(node) {
   return node.children.reduce((sum, c) => sum + countLeaves(c), 0);
 }
 
+/** A screenshot's caption, or the name of its step when it has none. */
+const shotCaption = (n) => String(n.screenshot.caption || n.description || 'Screenshot');
+
 function collectScreenshots(nodes, acc = []) {
   for (const n of nodes) {
     if (n.screenshot) acc.push(n);
@@ -62,7 +65,7 @@ function collectScreenshots(nodes, acc = []) {
   return acc;
 }
 
-function fmtMs(ms) {
+function fmtMs(ms = 0) {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
   return `${ms}ms`;
 }
@@ -99,7 +102,7 @@ function renderAttachments(list) {
       return `<details class="att"><summary><span class="att-icon">▶</span>${name}<span class="att-type">${esc(a.contentType)}${size}</span></summary><video controls preload="none" src="${src}"></video></details>`;
     }
     if (kind === 'image' && a.dataUri) {
-      return `<a class="att att-link" onclick="openLightbox(this.dataset.src)" data-src="${src}"><span class="att-icon">▣</span>${name}</a>`;
+      return `<button type="button" class="att att-link" onclick="openLightbox(this.dataset.src)" data-src="${src}"><span class="att-icon">▣</span>${name}</button>`;
     }
     const isTrace = /trace/i.test(a.name || '') && /zip/.test(a.contentType || '');
     const hint = isTrace ? '<span class="att-type">open with <code>npx playwright show-trace</code></span>' : `<span class="att-type">${esc(kind === 'link' ? 'link' : a.contentType || 'file')}${size}</span>`;
@@ -134,7 +137,7 @@ function renderNode(node, index) {
   const flaky = hasFlaky(node);
   const topAttrs = index === undefined ? '' : ` id="case-${index}" data-status="${node.status}" data-flaky="${flaky}" data-text="${esc(String(node.description).toLowerCase())}"`;
   const evidence = node.screenshot
-    ? `<a class="thumb-link" onclick="openLightbox(this.dataset.src)" data-src="${esc(node.screenshot.dataUri)}">View</a>`
+    ? `<button type="button" class="thumb-link" onclick="event.preventDefault(); openLightbox(this.dataset.src)" data-src="${esc(node.screenshot.dataUri)}" aria-label="View screenshot: ${esc(shotCaption(node))}">View</button>`
     : '';
   const flakyChip = flaky ? '<span class="flaky-chip" title="Failed at least once, then passed on a retry">flaky</span>' : '';
 
@@ -178,9 +181,9 @@ function renderNode(node, index) {
         <span class="step-count">${leafCount} step${leafCount === 1 ? '' : 's'}</span>
         ${index !== undefined ? `<span class="mini" aria-hidden="true"><i style="width:${Math.max(3, ((node.duration || 0) / CASE_MAX_DURATION) * 100)}%"></i></span>` : ''}
         <span class="node-dur">${fmtMs(node.duration)}</span>
-        ${index !== undefined ? `<span class="node-evidence">${evidence}</span>` : ''}
+        ${index !== undefined || evidence ? `<span class="node-evidence">${evidence}</span>` : ''}
       </summary>
-      ${(node.attachments && node.attachments.length) || (node.attempts && node.attempts.length > 1) || (node.error && node.status === 'FAILED') ? `<div class="group-attachments">${renderAttempts(node)}${node.error && node.status === 'FAILED' ? `<div class="node-error">${esc(node.error)}</div>` : ''}${renderAttachments(node.attachments)}</div>` : ''}
+      ${(node.attachments && node.attachments.length) || (node.attempts && node.attempts.length > 1) || (node.error && node.status === 'FAILED') || node.detail ? `<div class="group-attachments">${renderAttempts(node)}${node.error && node.status === 'FAILED' ? `<div class="node-error">${esc(node.error)}</div>` : ''}${node.detail ? `<div class="node-detail">${esc(node.detail)}</div>` : ''}${renderAttachments(node.attachments)}</div>` : ''}
       <div class="group-children">${childrenHtml}</div>
     </details>`;
 }
@@ -489,10 +492,11 @@ function renderCommonIssues(runs) {
  * @param {Function} [opts.classify] - Failure classifier from history.createClassifier()
  * @returns {string} Self-contained HTML document
  */
-function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTree, history = null, runInfo: rawRunInfo = null, highlights: rawHighlights = [], classify = null, redact }) {
+function render({ title: rawTitle, subtitle = '', envVars = {}, labels = null, tree: rawTree, history = null, runInfo: rawRunInfo = null, highlights: rawHighlights = [], classify = null, redact }) {
   CLASSIFY = classify || ReportHistory.defaultClassifier;
   // Everything textual is redacted before it reaches the page (see redact.js).
   const R = typeof redact === 'function' ? redact : Redact.createRedactor(redact === undefined ? {} : redact);
+  const title = R(String(rawTitle));
   const tree = Redact.redactTree(rawTree, R);
   const runInfo = Redact.redactObject(rawRunInfo, R);
   const highlights = (rawHighlights || []).map((h) => (typeof h === 'string' ? R(h) : h));
@@ -523,7 +527,10 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   const flakyCases = tree.filter(hasFlaky).length;
   const attachmentCount = Attachments.collect(tree).length;
 
-  return `<meta charset="utf-8">
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} — test report</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON}">
@@ -622,7 +629,8 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   .chart-row .bar { height: 12px; border-radius: 4px; }
   .chart-row .dur { font-size: 11px; color: var(--text-muted); text-align: right; font-variant-numeric: tabular-nums; }
 
-  .thumb-link { color: var(--accent); font-size: 12px; text-decoration: none; }
+  button.thumb-link { background: none; border: none; padding: 0; font: inherit; cursor: pointer; }
+  .thumb-link, button.thumb-link { color: var(--accent); font-size: 12px; text-decoration: none; }
   .thumb-link:hover { text-decoration: underline; }
 
   .cases { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -777,7 +785,7 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   .hero-ring .donut-card { background: none; border: none; padding: 0; grid-template-columns: 132px auto; }
   .hero-ring .donut-card svg { width: 132px; height: 132px; }
   .theme-toggle { position: absolute; top: 16px; right: 0; width: 34px; height: 34px; padding: 0; border-radius: 50%; font-size: 15px; line-height: 1; }
-  @media (max-width: 720px) { .hero { grid-template-columns: 1fr; padding-top: 52px; } .hero h1 { font-size: 26px; } }
+  @media (max-width: 720px) { .hero { grid-template-columns: minmax(0, 1fr); padding-top: 52px; } .hero h1 { font-size: 26px; } }
 
   .tabs { position: sticky; top: 0; z-index: 5; display: flex; gap: 4px; padding: 10px 0; margin-bottom: 20px; background: var(--surface-2); border-bottom: 1px solid var(--gridline); overflow-x: auto; }
   .tabs button { border: none; background: none; color: var(--text-secondary); font: inherit; font-size: 14px; font-weight: 550; padding: 7px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
@@ -803,7 +811,7 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   .triage-mini span { font-size: 11px; color: var(--text-secondary); }
 
   .split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; align-items: start; }
-  @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+  @media (max-width: 820px) { .split { grid-template-columns: minmax(0, 1fr); } }
   .card { padding: 18px 20px; margin-bottom: 14px; }
   .split .card { margin-bottom: 0; }
   .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -874,8 +882,26 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   #tooltip { position: fixed; pointer-events: none; z-index: 20; max-width: 320px; background: var(--text-primary); color: var(--surface-1); font-size: 12px; line-height: 1.4; padding: 6px 9px; border-radius: 6px; opacity: 0; transition: opacity 0.08s; }
   #tooltip.show { opacity: 1; }
   .tip { cursor: default; }
-</style>
+  button.att { font-family: inherit; width: 100%; text-align: left; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+  /* ---- phones ---- */
+  .seg { flex-wrap: wrap; }
+  .node-attempts, .node-attachments, .attempt-msg { min-width: 0; max-width: 100%; }
+  @media (max-width: 620px) {
+    .chart-row { grid-template-columns: minmax(0, 120px) minmax(0, 1fr) 48px; }
+    .card { padding: 16px; }
+    .card .failure-list { margin: 0 -16px -16px; }
+    .card .failure { padding: 12px 16px; flex-wrap: wrap; }
+    .failure .chip, .failure .flaky-chip { margin-left: 28px; }
+    .failure-main { flex-basis: calc(100% - 28px); }
+    .triage-mini { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .triage-mini div { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; padding: 2px 8px; }
+    .triage-mini b { font-size: 14px; }
+  }
+</style>
+</head>
+<body>
 <div class="wrap">
   <header class="hero">
     <div class="hero-text">
@@ -890,7 +916,7 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
       </div>
     </div>
     <div class="hero-ring">${renderDonut(steps)}</div>
-    <button class="theme-toggle" onclick="toggleTheme()" title="Toggle light / dark">◐</button>
+    <button class="theme-toggle" onclick="toggleTheme()" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
   </header>
 
   <nav class="tabs" role="tablist">
@@ -967,9 +993,9 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
   <section class="tab-panel" data-panel="shots">
     <div class="gallery">
       ${checkpointScreenshots.map((s, i) => `
-        <figure onclick="openLightbox(this.dataset.src)" data-src="${esc(s.screenshot.dataUri)}" class="${/^Failure/.test(s.screenshot.caption) ? 'is-fail' : ''}">
-          <img src="${s.screenshot.dataUri}" alt="${esc(s.screenshot.caption)}" loading="lazy">
-          <figcaption><span class="shot-n">${i + 1}</span>${esc(s.screenshot.caption.replace(/^Failure — /, ''))}${/^Failure/.test(s.screenshot.caption) ? '<span class="shot-tag">failure</span>' : ''}</figcaption>
+        <figure role="button" tabindex="0" aria-label="View screenshot: ${esc(shotCaption(s))}" onclick="openLightbox(this.dataset.src)" data-src="${esc(s.screenshot.dataUri)}" class="${/^Failure/.test(shotCaption(s)) ? 'is-fail' : ''}">
+          <img src="${esc(s.screenshot.dataUri)}" alt="${esc(shotCaption(s))}" loading="lazy">
+          <figcaption><span class="shot-n">${i + 1}</span>${esc(shotCaption(s).replace(/^Failure — /, ''))}${/^Failure/.test(shotCaption(s)) ? '<span class="shot-tag">failure</span>' : ''}</figcaption>
         </figure>
       `).join('')}
     </div>
@@ -995,15 +1021,27 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
 
 <div id="tooltip" role="tooltip"></div>
 
-<div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
-  <img id="lightbox-img" src="" alt="">
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot, press Escape to close" tabindex="-1" onclick="closeLightbox()">
+  <img id="lightbox-img" alt="">
 </div>
 
 <script>
+  let lightboxOpener = null;
   function openLightbox(src) {
+    lightboxOpener = document.activeElement;
     document.getElementById('lightbox-img').src = src;
     document.getElementById('lightbox').classList.add('open');
+    document.getElementById('lightbox').focus();
   }
+  function closeLightbox() {
+    document.getElementById('lightbox').classList.remove('open');
+    if (lightboxOpener) lightboxOpener.focus();
+  }
+  document.addEventListener('keydown', (e) => {
+    const open = document.getElementById('lightbox').classList.contains('open');
+    if (open && ['Escape', 'Enter', ' ', 'Tab'].includes(e.key)) { e.preventDefault(); closeLightbox(); return; }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('figure[role="button"]')) { e.preventDefault(); e.target.click(); }
+  });
   // One floating tooltip for every element carrying data-tip.
   (function () {
     const tip = document.getElementById('tooltip');
@@ -1058,6 +1096,8 @@ function render({ title, subtitle = '', envVars = {}, labels = null, tree: rawTr
     root.setAttribute('data-theme', current === 'dark' ? 'light' : 'dark');
   }
 </script>
+</body>
+</html>
 `;
 }
 

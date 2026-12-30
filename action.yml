@@ -55,7 +55,7 @@ outputs:
     description: Path to the generated HTML report
     value: ${{ inputs.output }}
   exit-code:
-    description: 0 when everything passed, 1 when a test case failed (or was flaky with fail-on-flaky)
+    description: 0 when everything passed, 1 when a test case failed (or was flaky with fail-on-flaky), 2 when no report could be made (the step fails too)
     value: ${{ steps.render.outputs.exit-code }}
 
 runs:
@@ -125,11 +125,18 @@ runs:
     - name: Job summary
       if: always()
       shell: bash
+      env:
+        NR_EXIT: ${{ steps.render.outputs.exit-code }}
+        NR_ARTIFACT: ${{ inputs.artifact-name }}
       run: |
         {
           echo "### neuron-reporter"
           echo ""
-          if [ "${{ steps.render.outputs.exit-code }}" = "0" ]; then echo "✅ All test cases passed."; else echo "❌ Some test cases failed (or were flaky). Download the **${{ inputs.artifact-name }}** artifact for the full report."; fi
+          case "$NR_EXIT" in
+            0) echo "✅ All test cases passed." ;;
+            1) echo "❌ Some test cases failed (or were flaky). Download the **$NR_ARTIFACT** artifact for the full report." ;;
+            *) echo "⚠️ The report could not be generated: no usable test results. See the job log." ;;
+          esac
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Fail on test failure

@@ -30,7 +30,7 @@ export interface Node {
   children: Node[];
   error?: string;
   detail?: string;
-  screenshot?: { dataUri: string; caption: string };
+  screenshot?: { dataUri: string; caption?: string };
   attachments?: Attachment[];
   /** Every try of this step/test when it was retried; the last one is the final outcome */
   attempts?: Attempt[];
@@ -74,7 +74,7 @@ export interface StepOptions {
 }
 
 export interface StepReporterOptions {
-  screenshot?: () => Promise<string | Buffer | null> | string | Buffer | null;
+  screenshot?: () => Promise<string | Uint8Array | null> | string | Uint8Array | null;
   screenshotOnFailure?: boolean;
   history?: boolean | { dir?: string; maxRuns?: number };
   runInfo?: Record<string, unknown> | (() => Record<string, unknown>);
@@ -134,7 +134,8 @@ export class StepReporter {
   softStep<T>(description: string, fn: (ctx: { attempt: number }) => T | Promise<T>, opts?: StepOptions): Promise<T | true | false>;
   optionalStep<T>(description: string, fn: (ctx: { attempt: number }) => T | Promise<T>, opts?: StepOptions): Promise<T>;
   group<T>(description: string, fn: () => T | Promise<T>, opts?: { id?: string }): Promise<T>;
-  attachScreenshot(caption: string): Promise<void>;
+  /** The caption defaults to the step's name */
+  attachScreenshot(caption?: string): Promise<void>;
   attachDetail(text: string): void;
   attach(name: string, content: string | Buffer | object, opts?: { contentType?: string }): Attachment | null;
   attachLog(name: string, lines: string | string[]): Attachment | null;

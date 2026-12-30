@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: runs that failed but looked like passes
+- **JUnit:**
+  - An empty or cut-off results file, an error on a `<testsuite>` itself, and test cases directly under `<testsuites>` are now reported instead of dropped.
+  - The same test in several files (one per CI job, say) is now one test case per file. Before, it counted as a retry, so a pass on Linux could hide a failure on Windows. Use `--merge-reruns` when the files really are reruns.
+- **CLI:** a run with no test cases exits `2`. `--allow-empty` accepts it.
+- **Playwright reporter:**
+  - Errors outside any test (a spec that does not load, global setup), a global timeout and an interrupted run are reported as failures.
+  - A `test.fail()` test that passes is a failure, as it is in Playwright.
+
+### Fixed: redaction
+- **Maestro:** secrets typed from variables such as `${PASSWORD}` no longer reach the report or the history. `maestro.buildTree()` also returns them as `secrets`.
+- Whole values are hidden when they contain spaces, `&`, escaped quotes or, in URLs, `@`. `Cookie:` headers, the report title and the run name are covered too.
+- Ordinary text such as "Basic authentication works" is left alone.
+
+### Fixed: other
+- **Triage:** a number such as `500` counts as an HTTP status only when the message presents it as one. What a test *expected* no longer decides the cause.
+- **StepReporter:** groups and steps run in parallel with `Promise.all()` stay in their own group.
+- **Screenshots:** `attachScreenshot()` works without a caption, and `Uint8Array` screenshots are accepted.
+- **Attachments:** SVG files are shown as images, and linked files keep working when one run is written to several folders.
+- **History:** names in non-Latin scripts get a file each. Names with accented letters also get a new file name, so their trends start again unless you rename the old file.
+- **JUnit:** durations such as `1,234.5` are read correctly.
+- **Playwright reporter:** every error of a test is shown, along with its file and line.
+- **JSON input:** nodes may leave out `duration`, `isGroup` and `children`, as the schema says.
+- **The page:** no sideways scrolling on phones, a complete HTML document (`<!DOCTYPE html>`, `lang`), and screenshots that open and close from the keyboard.
+
+### Changed
+- **CLI:** unknown options, missing values, an unknown `--group` and a missing input exit `2` with a message. `--option=value` also works.
+- **GitHub Action:** the job summary says so when no report could be generated.
+- **CI:** Node 24, and a job that runs the reporter in real Playwright Test.
+
 ## 1.2.0
 
 ### Added

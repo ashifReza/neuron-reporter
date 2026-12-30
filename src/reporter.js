@@ -26,6 +26,7 @@
 // recent step with attach(), attachLog(), attachFile()/attachVideo() and attachLink().
 
 const path = require('path');
+const { AsyncLocalStorage } = require('async_hooks');
 const { writeReport, fmtDuration } = require('./renderer');
 const history = require('./history');
 const attachments = require('./attachments');
@@ -56,23 +57,48 @@ class StepReporter {
     this.classify = history.createClassifier(options.rules || []);
     this.redact = createRedactor(options.redact === undefined ? {} : options.redact);
     this.root = [];
-    this.stack = [{ children: this.root }];
+    // Where new steps go: { children, depth, last }. Each group's and step's
+    // function runs in its own context, so groups run with Promise.all() do not
+    // end up inside each other.
+    this._rootContext = { children: this.root, depth: 0, last: null };
+    this._context = new AsyncLocalStorage();
+    this._open = []; // contexts still running, oldest first
     this.startTime = Date.now();
   }
 
   // ---------- recording ----------
 
-  _children() {
-    return this.stack[this.stack.length - 1].children;
+  _current() {
+    return this._context.getStore() || this._rootContext;
   }
 
+  /** Add a node at the current level. */
+  _add(node) {
+    const context = this._current();
+    context.children.push(node);
+    context.last = node;
+  }
+
+  /** The step or group an attachment belongs to. */
   _last() {
-    const children = this._children();
-    return children[children.length - 1];
+    // Called from outside any step's own code (an event listener, a runner's
+    // hook): use the step that is running now.
+    const context = this._context.getStore() || this._open[this._open.length - 1] || this._rootContext;
+    return context.last;
+  }
+
+  /** Run fn in a context of its own. */
+  async _within(context, fn) {
+    this._open.push(context);
+    try {
+      return await this._context.run(context, fn);
+    } finally {
+      this._open.splice(this._open.indexOf(context), 1);
+    }
   }
 
   _log(text) {
-    if (this.options.console) console.log('  '.repeat(this.stack.length - 1) + text);
+    if (this.options.console) console.log('  '.repeat(this._current().depth) + text);
   }
 
   async _capture(target, caption) {
@@ -80,8 +106,9 @@ class StepReporter {
     try {
       const shot = await this.options.screenshot();
       if (!shot) return;
-      const base64 = Buffer.isBuffer(shot) ? shot.toString('base64') : String(shot);
-      target.screenshot = { dataUri: base64.startsWith('data:') ? base64 : `data:image/png;base64,${base64}`, caption };
+      const binary = attachments.toBuffer(shot);
+      const base64 = binary ? binary.toString('base64') : String(shot);
+      target.screenshot = { dataUri: base64.startsWith('data:') ? base64 : `data:image/png;base64,${base64}`, caption: String(caption ?? target.description) };
     } catch (error) {
       // A screenshot that cannot be taken must never fail the step it belongs to.
     }
@@ -90,7 +117,8 @@ class StepReporter {
   async _run(description, fn, { kind, retries, retryDelay, id }) {
     const node = { description, status: 'COMPLETED', duration: 0, isGroup: false, children: [] };
     if (id !== undefined) node.id = String(id);
-    this._children().push(node);
+    this._add(node);
+    const { children, depth } = this._current();
     const maxRetries = kind === 'optional' && retries === undefined ? 0 : Math.max(0, Number(retries ?? this.options.retries) || 0);
     const delay = Math.max(0, Number(retryDelay ?? this.options.retryDelay) || 0);
     const start = Date.now();
@@ -98,7 +126,7 @@ class StepReporter {
     for (let attempt = 0; ; attempt++) {
       const attemptStart = Date.now();
       try {
-        const result = await fn({ attempt });
+        const result = await this._within({ children, depth, last: node }, () => fn({ attempt }));
         attempts.push({ status: 'COMPLETED', duration: Date.now() - attemptStart });
         node.duration = Date.now() - start;
         if (attempts.length > 1) {
@@ -155,18 +183,17 @@ class StepReporter {
   async group(description, fn, { id } = {}) {
     const node = { description, status: 'COMPLETED', duration: 0, isGroup: true, children: [] };
     if (id !== undefined) node.id = String(id);
-    this._children().push(node);
+    this._add(node);
     this._log(`${C.cyan}▶ ${description}${C.reset}`);
-    this.stack.push(node);
+    const { depth } = this._current();
     const start = Date.now();
     try {
-      return await fn();
+      return await this._within({ children: node.children, depth: depth + 1, last: null }, () => fn());
     } catch (error) {
       node.status = 'FAILED';
       throw error;
     } finally {
       node.duration = Date.now() - start;
-      this.stack.pop();
       if (node.status !== 'FAILED' && this._anyFailed(node.children)) node.status = 'FAILED';
       const icon = node.status === 'FAILED' ? `${C.red}✘` : `${C.green}✔`;
       this._log(`${icon} ${description}${C.reset} ${C.dim}(${fmtDuration(node.duration)})${C.reset}`);
@@ -177,7 +204,7 @@ class StepReporter {
     return children.some((c) => c.status === 'FAILED' || (c.isGroup && this._anyFailed(c.children)));
   }
 
-  /** Attach a screenshot to the most recent step or group at the current level. */
+  /** Attach a screenshot to the most recent step or group at the current level. The caption defaults to its name. */
   async attachScreenshot(caption) {
     return this._capture(this._last(), caption);
   }
@@ -263,10 +290,11 @@ class StepReporter {
    */
   writeJSON(outPath) {
     const resolve = (v) => (typeof v === 'function' ? v() : v);
-    const tree = redactTree(JSON.parse(JSON.stringify(this.root)), this.redact);
+    const tree = redactTree(attachments.cloneTree(this.root), this.redact);
     attachments.resolveLinks(tree, outPath);
     const data = {
       ...this.toJSON(),
+      name: this.redact(this.name),
       tree,
       labels: redactObject(resolve(this.options.labels) || {}, this.redact),
       runInfo: redactObject(resolve(this.options.runInfo) || {}, this.redact),
