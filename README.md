@@ -17,6 +17,7 @@ A self-contained HTML test report for UI automation. You record your test as nam
 ## Contents
 
 - [Walkthrough: from zero to a report in five steps](#walkthrough)
+- [What's new in 1.3](#whats-new-in-13)
 - [What's new in 1.1 and 1.2](#whats-new-in-11-and-12)
 - Reference: [StepReporter](#recording-steps-with-stepreporter) · [WebdriverIO / Appium](#webdriverio--appium) · [Playwright](#playwright-test-reporter-one-line-setup) · [Maestro](#maestro) · [JUnit XML](#junit-xml-any-language) · [GitHub Action](#github-action) · [Shards](#shards-and-parallel-jobs) · [Redaction](#secret-redaction) · [Step identity](#stable-step-identity) · [Options](#options) · [History](#run-history) · [Failure classification](#failure-classification) · [CLI and JSON format](#cli-and-the-tree-format)
 
@@ -128,6 +129,19 @@ With the Playwright reporter, add `jsonFile: 'neuron-report/run.json'` to its op
 That's the whole loop. The sections below cover every option.
 
 ---
+
+## What's new in 1.3
+
+A reliability release. Broken runs no longer look like passes, and more secrets are hidden.
+
+Check these when upgrading:
+
+- **A run with no test cases exits with `2`.** Add `--allow-empty` if that is normal for you.
+- **The same test in several JUnit files is listed once per file.** Add `--merge-reruns` if the files are reruns of one job.
+- **Unknown CLI options are errors**, so a typo no longer goes unnoticed.
+- **Report names with accented letters get a new history file**, so their trends start again.
+
+See the [CHANGELOG](CHANGELOG.md) for the full list.
 
 ## What's new in 1.1 and 1.2
 
