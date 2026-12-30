@@ -17,6 +17,7 @@ A self-contained HTML test report for UI automation. You record your test as nam
 ## Contents
 
 - [Walkthrough: from zero to a report in five steps](#walkthrough)
+- [What's new in 1.3](#whats-new-in-13)
 - [What's new in 1.1 and 1.2](#whats-new-in-11-and-12)
 - Reference: [StepReporter](#recording-steps-with-stepreporter) · [WebdriverIO / Appium](#webdriverio--appium) · [Playwright](#playwright-test-reporter-one-line-setup) · [Maestro](#maestro) · [JUnit XML](#junit-xml-any-language) · [GitHub Action](#github-action) · [Shards](#shards-and-parallel-jobs) · [Redaction](#secret-redaction) · [Step identity](#stable-step-identity) · [Options](#options) · [History](#run-history) · [Failure classification](#failure-classification) · [CLI and JSON format](#cli-and-the-tree-format)
 
@@ -128,6 +129,19 @@ With the Playwright reporter, add `jsonFile: 'neuron-report/run.json'` to its op
 That's the whole loop. The sections below cover every option.
 
 ---
+
+## What's new in 1.3
+
+A reliability release. Broken runs no longer look like passes, and more secrets are hidden.
+
+Check these when upgrading:
+
+- **A run with no test cases exits with `2`.** Add `--allow-empty` if that is normal for you.
+- **The same test in several JUnit files is listed once per file.** Add `--merge-reruns` if the files are reruns of one job.
+- **Unknown CLI options are errors**, so a typo no longer goes unnoticed.
+- **Report names with accented letters get a new history file**, so their trends start again.
+
+See the [CHANGELOG](CHANGELOG.md) for the full list.
 
 ## What's new in 1.1 and 1.2
 
@@ -319,7 +333,9 @@ The importer maps:
 
 - `<failure>` and `<error>` to FAILED, and `<skipped>` to SKIPPED.
 - Surefire's `<flakyFailure>` and `<rerunFailure>` to attempts. A test that passes after a rerun is flaky.
-- A test listed twice to a retry.
+- A test listed twice in one file to a retry.
+- The same test in several files to one test case per file, named after the file. A pass in one CI job can't hide a failure in another. If the files are reruns of the same job, add `--merge-reruns` to count them as retries.
+- An error on a suite itself, and an empty or cut-off file, to a FAILED test case.
 - `<system-out>` and `<system-err>` to log attachments.
 - `[[ATTACHMENT|path]]` lines and `attachment` properties to file attachments.
 
@@ -343,7 +359,7 @@ The action restores and saves run history with the Actions cache, so the Trends 
 
 To pass extra CLI flags, use `extra-args`, for example `extra-args: --redact ORDER-[0-9]+`.
 
-On other CI systems, run the CLI and cache `<report folder>/history`. The CLI exits with `0` when everything passed and `1` when a test case failed (or was flaky, with `--fail-on-flaky`). It exits with `2` when the CLI itself failed.
+On other CI systems, run the CLI and cache `<report folder>/history`. The CLI exits with `0` when everything passed and `1` when a test case failed (or was flaky, with `--fail-on-flaky`). It exits with `2` when the CLI itself failed, or when the input has no test cases at all (`--allow-empty` accepts that).
 
 ## Shards and parallel jobs
 
@@ -370,7 +386,7 @@ merge-report:
 
 **StepReporter:** call `report.writeJSON('shards/<job>.json')` in each job instead of `writeReport()`, then run `neuron-reporter merge shards/`.
 
-**JUnit:** pass every job's XML to one `neuron-reporter junit` call.
+**JUnit:** pass every job's XML to one `neuron-reporter junit` call. A test that ran in several jobs is listed once per job.
 
 The merged run starts at the earliest shard's start and lasts until the latest shard's end, which is wall-clock time. Its test cases are listed in shard-file order. Attachment files that are linked rather than embedded must be uploaded along with the JSON, keeping the same relative paths.
 
@@ -383,6 +399,8 @@ Reports and history files get shared, so text is redacted before it's written. T
 - `Authorization: Bearer …` and `Basic …` credentials, JWTs, and `user:password@` in URLs
 - `password=…`, `"token": "…"`, `api_key: …`, `client_secret=…` and similar key/value forms, including in JSON
 - AWS access keys, GitHub, GitLab, Slack and Stripe tokens, `sk-…` API keys, and private key blocks
+- `Cookie:` headers
+- in Maestro runs, the values of secret-looking flow variables such as `${PASSWORD}`
 - the values of environment variables whose names look secret (`*PASSWORD*`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, `*OTP*`, `*PIN*`, …) that are 6+ characters long
 
 ```js
@@ -471,7 +489,7 @@ new StepReporter('login', {
 ## CLI and the tree format
 
 ```bash
-npx neuron-reporter render run.json -o report.html [--title NAME] [--history DIR | --no-history] [--fail-on-flaky] [--no-embed] [--redact REGEX] [--no-redact]
+npx neuron-reporter render run.json -o report.html [--title NAME] [--history DIR | --no-history] [--fail-on-flaky] [--allow-empty] [--no-embed] [--redact REGEX] [--no-redact]
 npx neuron-reporter merge shards/ -o report.html   # several run files → one report
 ```
 
@@ -504,6 +522,7 @@ The CLI exits with code `1` when any test case failed, so CI can use it. The ful
 
 ```bash
 npm test          # node:test, no dependencies
+node e2e/run.js   # the reporter in real Playwright (first: npm i --no-save @playwright/test)
 npm run example   # regenerate examples/sample-report.html
 ```
 

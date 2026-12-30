@@ -27,14 +27,23 @@ function contentTypeFor(file) {
   return EXT_TYPES[path.extname(String(file)).toLowerCase()] || 'application/octet-stream';
 }
 
-const isText = (type) => /^text\/|json|xml|javascript/.test(type || '');
+// SVG is XML, but it belongs with the images.
+const isText = (type) => !/^image\//.test(type || '') && /^text\/|json|xml|javascript/.test(type || '');
+
+/** A Buffer for any binary value (Buffer, Uint8Array, ArrayBuffer), else null. */
+function toBuffer(v) {
+  if (Buffer.isBuffer(v)) return v;
+  if (ArrayBuffer.isView(v)) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+  if (v instanceof ArrayBuffer) return Buffer.from(v);
+  return null;
+}
 
 /** Classify an attachment for rendering: video | image | text | link | file. */
 function kindOf(a) {
   const type = a.contentType || '';
   if (type === 'text/uri-list') return 'link';
   if (type.startsWith('video/')) return 'video';
-  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('image/') && (a.dataUri || a.path)) return 'image';
   if (a.body !== undefined && a.body !== null) return 'text';
   return 'file';
 }
@@ -42,11 +51,12 @@ function kindOf(a) {
 /** Build an attachment from in-memory content. */
 function fromContent(name, content, { contentType } = {}) {
   if (content === undefined || content === null) return null;
-  if (Buffer.isBuffer(content)) {
+  const binary = toBuffer(content) || (contentType === 'image/svg+xml' && typeof content === 'string' ? Buffer.from(content) : null);
+  if (binary) {
     const type = contentType || 'application/octet-stream';
     return isText(type)
-      ? { name: String(name), contentType: type, body: content.toString('utf8') }
-      : { name: String(name), contentType: type, dataUri: `data:${type};base64,${content.toString('base64')}` };
+      ? { name: String(name), contentType: type, body: binary.toString('utf8') }
+      : { name: String(name), contentType: type, dataUri: `data:${type};base64,${binary.toString('base64')}` };
   }
   if (typeof content === 'object') {
     return { name: String(name), contentType: contentType || 'application/json', body: JSON.stringify(content, null, 2) };
@@ -74,20 +84,34 @@ function fromFile(name, filePath, { embed = 'auto', maxEmbedBytes = DEFAULT_MAX_
   return { name: String(name), contentType: type, dataUri: `data:${type};base64,${data.toString('base64')}`, size };
 }
 
+// Where a linked file really is, kept beside its rewritten link so the same tree
+// can be written to a second place. A symbol, so it never ends up in JSON.
+const SOURCE = Symbol('neuron-reporter source file');
+
 /** Rewrite absolute file links so they are relative to the report file (works when both are moved together). */
 function resolveLinks(tree, outPath) {
   const base = path.dirname(path.resolve(outPath));
   const walk = (nodes) => {
     for (const n of nodes || []) {
       for (const a of n.attachments || []) {
-        if (a.path && path.isAbsolute(a.path) && !/^[a-z]+:\/\//i.test(a.path)) {
-          a.path = path.relative(base, a.path).split(path.sep).join('/');
+        if (a.path && path.isAbsolute(a.path) && !/^[a-z]+:\/\//i.test(a.path)) a[SOURCE] = a.path;
+        if (a[SOURCE]) {
+          a.path = path.relative(base, a[SOURCE]).split(path.sep).join('/');
         }
       }
       walk(n.children);
     }
   };
   walk(tree);
+}
+
+/** A copy of a tree whose nodes and attachments can be changed without touching the original. */
+function cloneTree(tree) {
+  return (tree || []).map((n) => ({
+    ...n,
+    ...(n.attachments ? { attachments: n.attachments.map((a) => ({ ...a })) } : {}),
+    ...(n.children ? { children: cloneTree(n.children) } : {}),
+  }));
 }
 
 /** All attachments in a tree, with the step they belong to. */
@@ -104,4 +128,4 @@ function collect(tree) {
   return out;
 }
 
-module.exports = { fromContent, fromFile, resolveLinks, collect, kindOf, contentTypeFor, DEFAULT_MAX_EMBED };
+module.exports = { fromContent, fromFile, toBuffer, cloneTree, resolveLinks, collect, kindOf, contentTypeFor, DEFAULT_MAX_EMBED };

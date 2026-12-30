@@ -43,6 +43,14 @@ function absolutizeAttachments(tree, baseDir) {
   }
 }
 
+/** Fill in what the schema lets a producer leave out. */
+function withDefaults(nodes) {
+  return nodes.map((n) => {
+    const children = withDefaults(n.children || []);
+    return { ...n, duration: Number(n.duration) || 0, isGroup: n.isGroup ?? children.length > 0, children };
+  });
+}
+
 /** Read one run file: { name, startedAt, duration, tree, labels, runInfo } (or a bare array of nodes). */
 function readRun(file) {
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -54,6 +62,7 @@ function readRun(file) {
     const looksLikeHistory = bad && typeof bad === 'object' && 'startedAt' in bad && ('cases' in bad || 'failures' in bad);
     throw new Error(`${file}: ${looksLikeHistory ? 'this is a run-history file, not a test run' : 'not a neuron-reporter run (every node needs "description" and "status")'}`);
   }
+  run.tree = withDefaults(run.tree);
   absolutizeAttachments(run.tree, path.dirname(path.resolve(file)));
   const startTime = run.startedAt ? new Date(run.startedAt).getTime() : fs.statSync(file).mtimeMs;
   const duration = run.duration || run.tree.reduce((s, n) => s + (n.duration || 0), 0);

@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [18, 20, 22]
+        node: [18, 20, 22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,6 +20,17 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm test
       - run: npm run example
+
+  playwright:
+    # Run the reporter inside real Playwright Test (no browser needed).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock @playwright/test
+      - run: node e2e/run.js
 
   action:
     # Exercise the composite action itself against a JUnit fixture.

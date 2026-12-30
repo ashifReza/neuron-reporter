@@ -47,6 +47,23 @@ function errorText(err) {
   return msg || clean(err.stack || '');
 }
 
+/** Every distinct error of a result (soft assertions and teardown can add several). */
+function errorsText(result) {
+  const all = [result.error, ...(result.errors || [])].map(errorText).filter(Boolean);
+  return [...new Set(all)].join('\n\n');
+}
+
+const UNEXPECTED_PASS = 'Expected to fail (test.fail()), but it passed.';
+
+/** The outcome of one try, taking test.fail() into account: there, failing is the goal. */
+function attemptOf(test, result) {
+  const duration = Math.round(result.duration || 0);
+  if (test.expectedStatus === 'failed' && result.status === 'passed') return { status: 'FAILED', duration, error: UNEXPECTED_PASS };
+  if (test.expectedStatus === 'failed' && result.status === 'failed') return { status: 'COMPLETED', duration };
+  const error = errorsText(result);
+  return { status: STATUS[result.status] || 'FAILED', duration, ...(error ? { error } : {}) };
+}
+
 // Setup and teardown: hidden, along with the browser/context/page calls inside
 // them, unless something in them failed (a failing beforeEach must be visible).
 const SETUP_CATEGORIES = new Set(['hook', 'fixture']);
@@ -77,7 +94,8 @@ function convertSteps(steps, categories) {
       isGroup: children.length > 0,
       children,
     };
-    if (step.error && !children.length) node.error = errorText(step.error);
+    // A step can throw after everything inside it passed; keep that error visible.
+    if (step.error && !children.some((c) => c.status === 'FAILED')) node.error = errorText(step.error);
     out.push(node);
   }
   return out;
@@ -94,6 +112,7 @@ class NeuronPlaywrightReporter {
       ...options,
     };
     this.tests = new Map(); // test.id -> { test, results: [] }
+    this.errors = []; // errors outside any test: a spec that does not load, global setup, a worker crash
     this.startTime = Date.now();
   }
 
@@ -111,6 +130,25 @@ class NeuronPlaywrightReporter {
     const key = test.id || (test.titlePath ? test.titlePath().join(' › ') : test.title);
     if (!this.tests.has(key)) this.tests.set(key, { test, results: [] });
     this.tests.get(key).results.push(result);
+  }
+
+  onError(error) {
+    this.errors.push(error);
+  }
+
+  /** Test cases for what went wrong outside any test, so such a run never looks like a pass. */
+  _runProblems(tree, status) {
+    const problem = (description, error, id) => ({ description, id, status: 'FAILED', duration: 0, isGroup: false, children: [], error });
+    if (this.errors.length) {
+      return this.errors.map((e) => {
+        const loc = e && e.location ? `${path.relative(process.cwd(), e.location.file)}:${e.location.line}` : '';
+        return { ...problem('Error outside any test', errorText(e) || 'Unknown error', 'playwright:error'), ...(loc ? { detail: loc } : {}) };
+      });
+    }
+    if (status === 'timedout') return [problem('Test run', 'The run hit its global timeout, so some tests may not have run.', 'playwright:run')];
+    if (status === 'interrupted') return [problem('Test run', 'The run was interrupted, so some tests may not have run.', 'playwright:run')];
+    if (status === 'failed' && !tree.some((n) => n.status === 'FAILED')) return [problem('Test run', 'Playwright reported the run as failed although no test failed (failOnFlakyTests does this).', 'playwright:run')];
+    return [];
   }
 
   _title(test, multiProject) {
@@ -153,8 +191,11 @@ class NeuronPlaywrightReporter {
       let status = STATUS[last.status] || 'FAILED';
       // Honour test.fail(): an expected failure is a pass, and the steps that
       // failed inside it failed as intended — shown as warned, not as failures.
-      const expectedFailure = outcome === 'expected' && status === 'FAILED';
+      const expectedFailure = (outcome === 'expected' || outcome === 'flaky') && status === 'FAILED';
       if (expectedFailure) status = 'COMPLETED';
+      // ...and a test.fail() test that passes is a failure.
+      const unexpectedPass = outcome === 'unexpected' && status === 'COMPLETED';
+      if (unexpectedPass) status = 'FAILED';
       if (outcome === 'skipped') status = 'SKIPPED';
       const children = convertSteps(last.steps, this.options.stepCategories);
       if (expectedFailure) {
@@ -182,9 +223,9 @@ class NeuronPlaywrightReporter {
       const idNote = (test.annotations || []).find((a) => a && a.type === 'id' && a.description);
       if (idNote) node.id = String(idNote.description);
       else if (test.id) node.id = String(test.id);
-      if (status === 'FAILED') node.error = errorText(last.error || (last.errors || [])[0]);
+      if (status === 'FAILED') node.error = unexpectedPass ? UNEXPECTED_PASS : errorsText(last);
       if (results.length > 1) {
-        node.attempts = results.map((r) => ({ status: STATUS[r.status] || 'FAILED', duration: Math.round(r.duration || 0), ...(r.error ? { error: errorText(r.error) } : {}) }));
+        node.attempts = results.map((r) => attemptOf(test, r));
         if (status === 'COMPLETED' && node.attempts.some((a) => a.status === 'FAILED')) node.flaky = true;
       }
       const atts = this._attachmentsOf(last, node);
@@ -202,6 +243,7 @@ class NeuronPlaywrightReporter {
 
   onEnd(fullResult = {}) {
     const tree = this.buildTree();
+    tree.push(...this._runProblems(tree, fullResult.status));
     const name = this.options.title || (this.config && this.config.metadata && this.config.metadata.name) || 'playwright';
     const out = path.resolve(this.options.outputFile);
     const duration = Math.round(fullResult.duration || (Date.now() - this.startTime));
@@ -225,10 +267,10 @@ class NeuronPlaywrightReporter {
     // and leave history to the merge so the suite gets one record, not N.
     const jsonFile = this.options.jsonFile || (shard ? path.join(path.dirname(out), 'shards', `shard-${shard.current}-of-${shard.total}.json`) : null);
     if (jsonFile) {
-      const jsonTree = redactTree(JSON.parse(JSON.stringify(tree)), redact);
+      const jsonTree = redactTree(attachments.cloneTree(tree), redact);
       attachments.resolveLinks(jsonTree, jsonFile);
       fs.mkdirSync(path.dirname(path.resolve(jsonFile)), { recursive: true });
-      fs.writeFileSync(jsonFile, JSON.stringify({ name, startedAt: new Date(startTime).toISOString(), duration, labels: redactObject(labels, redact), runInfo: redactObject(info, redact), tree: jsonTree }));
+      fs.writeFileSync(jsonFile, JSON.stringify({ name: redact(name), startedAt: new Date(startTime).toISOString(), duration, labels: redactObject(labels, redact), runInfo: redactObject(info, redact), tree: jsonTree }));
     }
 
     let runs = null;

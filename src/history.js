@@ -23,6 +23,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const TRIAGE = {
   defect: { label: 'Potential product defects', short: 'Defects', hint: 'The app and the expected value disagree — log a bug if it reproduces.' },
@@ -30,12 +31,38 @@ const TRIAGE = {
   environment: { label: 'Environment / infrastructure', short: 'Environment', hint: 'Network, auth, rate limits or servers — not the app under test.' },
 };
 
+// What a test expected says nothing about what went wrong: `Expected "500" but
+// screen shows "499"` is not a server error. The environment rules look only at
+// the rest of the message.
+const withoutExpected = (text) => text
+  .replace(/^\s*expected\b[^\n:]*:.*$/gim, (line) => (/\bbut\b/i.test(line) ? line : ''))
+  .replace(/\bexpected\b[^\n]*?\bbut\b/gi, '');
+
+/**
+ * Does the text report this HTTP status? A bare number is not enough ("500 ms",
+ * "$429"): it needs a status-like word, a request or the reason phrase beside it.
+ */
+function httpStatus(codes, phrases) {
+  const code = `(?:${codes})\\b(?![.,]?\\d|\\s*(?:ms|s|secs?|seconds?|px|%)(?![a-z]))`;
+  const inContext = new RegExp([
+    `\\b(?:http(?:/[\\d.]+)?|status(?:[ _-]?code)?|(?:http|error|response)[ _-]code|error|response|responded(?: with)?|returned|failed(?: with)?|request failed)\\W{0,3}${code}`,
+    `(?:→|->|=>)\\s*${code}`,
+    `\\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+\\S+\\s+\\W{0,3}${code}`,
+    `^\\s*${code}\\s*(?:$|[:—–-])`,
+    `(?:${codes})\\W{1,3}(?:${phrases})`,
+    `\\b(?:${phrases})\\b`,
+  ].join('|'), 'im');
+  // "Expected status 200 but got 503": the word is in the expected half.
+  const actual = new RegExp(`\\bstatus\\b[^\\n]{0,40}\\b(?:got|was|received|returned)\\W*${code}`, 'i');
+  return (text) => actual.test(text) || inContext.test(withoutExpected(text));
+}
+
 // Order matters: the first matching rule wins, most specific first.
 const DEFAULT_RULES = [
-  { key: 'rate-limit', type: 'environment', label: 'Rate limited (429)', hint: 'Too many requests in a short time — wait, or reuse a session/token.', test: /\b429\b|too many requests?/i },
-  { key: 'blocked', type: 'environment', label: 'Blocked / forbidden (403)', hint: 'A firewall, VPN, proxy or missing permission refused the request.', test: /\b403\b|forbidden|you have been blocked/i },
-  { key: 'auth', type: 'environment', label: 'Authentication failed', hint: 'Bad credentials, an expired token, or a logged-out session.', test: /\b401\b|unauthori[sz]ed|login failed|invalid (token|credentials)/i },
-  { key: 'server', type: 'environment', label: 'Server error (5xx)', hint: 'The backend answered with an error — retry, then check the service.', test: /\b5\d\d\b(?!\d)|internal server error|bad gateway|service unavailable/i },
+  { key: 'rate-limit', type: 'environment', label: 'Rate limited (429)', hint: 'Too many requests in a short time — wait, or reuse a session/token.', test: httpStatus('429', 'too many requests?') },
+  { key: 'blocked', type: 'environment', label: 'Blocked / forbidden (403)', hint: 'A firewall, VPN, proxy or missing permission refused the request.', test: httpStatus('403', 'forbidden|you have been blocked') },
+  { key: 'auth', type: 'environment', label: 'Authentication failed', hint: 'Bad credentials, an expired token, or a logged-out session.', test: httpStatus('401', 'unauthori[sz]ed|login failed|invalid token|invalid credentials') },
+  { key: 'server', type: 'environment', label: 'Server error (5xx)', hint: 'The backend answered with an error — retry, then check the service.', test: httpStatus('5\\d\\d', 'internal server error|bad gateway|service unavailable|gateway time-?out') },
   { key: 'network', type: 'environment', label: 'Network drop / timeout', hint: 'The request got no answer. Check the connection.', test: /fetch failed|\(network\)|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR|socket hang up|aborted due to timeout|net::ERR_/i },
   { key: 'element', type: 'script', label: 'Element not found', hint: 'A screen changed, or a sheet/tooltip/dialog covered it.', test: /still not displayed|not displayed after|wasn't found|was not found|not existing|no such element|stale element|element not found|element\(s\) not found|unable to find/i },
   { key: 'ui-wait', type: 'script', label: 'Expected state never appeared', hint: 'A status or text never appeared within the wait.', test: /never (showed|reached|appeared)|timed? ?out waiting|within \d+ ?m?s/i },
@@ -178,8 +205,13 @@ function leafCounts(tree) {
 
 // ---------- the history file ----------
 
+/** Letters of every script are kept, so "登录" and "支付" get a file each. */
 function historyFile(dir, name) {
-  return path.join(dir, `${String(name).replace(/[^\w.-]+/g, '_')}.json`);
+  const raw = String(name).normalize('NFC');
+  let safe = raw.replace(/[^\p{L}\p{M}\p{N}_.-]+/gu, '_');
+  // Nothing readable left (an emoji title, say): tell such names apart by a hash.
+  if (!/[\p{L}\p{N}]/u.test(safe)) safe += crypto.createHash('sha1').update(raw).digest('hex').slice(0, 8);
+  return path.join(dir, `${safe}.json`);
 }
 
 function load(file) {

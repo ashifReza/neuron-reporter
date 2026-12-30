@@ -11,6 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { SECRET_ENV_NAME } = require('../redact');
 
 /** Resolve a flow directory (containing commands.json), or the newest run of a flow name under ~/.maestro/tests. */
 function findRunDir(arg) {
@@ -36,7 +37,13 @@ function selector(sel) {
   return parts.length ? parts.join(' ') : 'element';
 }
 
-function describe(type, cmd) {
+/** Does a variable name look secret? (redact.js's list, plus anything with KEY in it) */
+const isSecretName = (name) => SECRET_ENV_NAME.test(name) || /KEY/i.test(name);
+
+/** Is this inputText typing a secret variable, e.g. ${PASSWORD}? Then show the placeholder, not its value. */
+const isSecretInput = (raw) => [...String((raw && raw.text) || '').matchAll(/\$\{([^}]*)\}/g)].some((m) => isSecretName(m[1]));
+
+function describe(type, cmd, raw = cmd) {
   if (cmd.label) return cmd.label;
   switch (type) {
     case 'runFlowCommand': return 'Run flow';
@@ -49,7 +56,7 @@ function describe(type, cmd) {
       if (c.scriptCondition) return `Assert true: ${c.scriptCondition}`;
       return 'Assert condition';
     }
-    case 'inputTextCommand': return `Input text "${cmd.text}"`;
+    case 'inputTextCommand': return `Input text "${isSecretInput(raw) ? raw.text : cmd.text}"`;
     case 'swipeCommand': return `Swipe ${cmd.startRelative || ''} → ${cmd.endRelative || ''}`.trim();
     case 'evalScriptCommand': return `Run script: ${(cmd.scriptString || '').trim()}`;
     case 'takeScreenshotCommand': return `Take screenshot: ${cmd.path}`;
@@ -67,7 +74,8 @@ const NOISE = new Set(['defineVariablesCommand', 'applyConfigurationCommand']);
 
 /**
  * @param {string} runArg - flow directory, or a flow name to look up under ~/.maestro/tests
- * @returns {{ tree: Array, envVars: Object, flowName: string, runId: string }}
+ * @returns {{ tree: Array, envVars: Object, secrets: string[], flowName: string, runId: string }}
+ *   secrets: the values of secret-looking variables, for the redactor's `values`
  */
 function buildTree(runArg) {
   const flowDir = findRunDir(runArg);
@@ -78,15 +86,23 @@ function buildTree(runArg) {
   const root = [];
   const stack = [{ depth: 0, children: root }];
   let envVars = {};
+  const secrets = new Set();
 
   for (const entry of commands) {
     const type = Object.keys(entry.command)[0];
-    if (type === 'defineVariablesCommand') envVars = entry.command[type].env || {};
+    if (type === 'defineVariablesCommand') {
+      envVars = entry.command[type].env || {};
+      for (const [k, v] of Object.entries(envVars)) {
+        if (isSecretName(k) && v && !/^(true|false|null|undefined)$/i.test(v)) secrets.add(String(v));
+      }
+    }
     if (NOISE.has(type)) continue;
 
     const meta = entry.metadata;
     // The evaluated command has ${VAR} placeholders resolved; prefer it.
     const cmd = (meta.evaluatedCommand && meta.evaluatedCommand[type]) || entry.command[type];
+    const raw = entry.command[type];
+    if (type === 'inputTextCommand' && /^\$\{[^}]*\}$/.test(raw.text || '') && isSecretInput(raw) && cmd.text !== raw.text) secrets.add(String(cmd.text));
     while (stack.length > 1 && stack[stack.length - 1].depth > meta.depth) stack.pop();
 
     let screenshot = null;
@@ -104,7 +120,7 @@ function buildTree(runArg) {
     const node = {
       status: meta.status,
       duration: meta.duration || 0,
-      description: describe(type, cmd),
+      description: describe(type, cmd, raw),
       error: meta.error && meta.error.message,
       screenshot,
       isGroup,
@@ -114,7 +130,7 @@ function buildTree(runArg) {
     if (isGroup) stack.push({ depth: meta.depth + 1, children: node.children });
   }
 
-  return { tree: root, envVars, flowName: path.basename(flowDir), runId: path.basename(path.dirname(flowDir)) };
+  return { tree: root, envVars, secrets: [...secrets], flowName: path.basename(flowDir), runId: path.basename(path.dirname(flowDir)) };
 }
 
-module.exports = { buildTree, findRunDir };
+module.exports = { buildTree, findRunDir, isSecretName };

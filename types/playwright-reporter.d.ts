@@ -27,6 +27,7 @@ declare class NeuronPlaywrightReporter {
   printsToStdio(): boolean;
   onBegin(config: unknown, suite: unknown): void;
   onTestEnd(test: unknown, result: unknown): void;
+  onError(error: unknown): void;
   onEnd(result?: unknown): void;
 }
 
